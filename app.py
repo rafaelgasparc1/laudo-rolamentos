@@ -87,22 +87,34 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# --- MULTIPLICADORES DE FREQUÊNCIA DE FALHA POR MODELO (PADRÃO SKF, EM ORDENS DE fr) ---
+MULTIPLICADORES_ROLAMENTOS = {
+    "6304": {"BPFO": 2.57, "BPFI": 4.43, "BSF": 1.67},
+    "6205": {"BPFO": 3.58, "BPFI": 5.42, "BSF": 2.36},
+    "6306": {"BPFO": 3.07, "BPFI": 4.93, "BSF": 1.99},
+    "6212": {"BPFO": 4.11, "BPFI": 5.89, "BSF": 2.79},
+    "6312": {"BPFO": 3.05, "BPFI": 4.95, "BSF": 1.98},
+    "6314": {"BPFO": 3.06, "BPFI": 4.94, "BSF": 1.99},
+    "PADRAO": {"BPFO": 3.05, "BPFI": 4.95, "BSF": 1.99},
+}
+
 # --- 1. CADASTRO DE BOMBAS ---
 CADASTRO_BOMBAS = {
+    # Bombas de Água Gelada Secundária (BAGS): 6314-C3 | 2900 a 3100 RPM
     **{
         tag: {
             "tipo": "Bomba",
-            "subtipo": "Água Gelada Secundária",
+            "subtipo": "Água Gelada Secundária (BAGS)",
             "trecho_bhs": None,
-            "rolamento_la": None,
-            "rolamento_loa": None,
+            "rolamento_la": "6314-C3",
+            "rolamento_lna": "6314-C3",
             "rpm_min": 2900,
             "rpm_max": 3100,
             "rpm_nominal": 3000,
             "aceita_lubrificacao": True,
             "lowcut": 2500,
             "highcut": 8000,
-            "lp_env": 500,
+            "lp_env": 650,
         }
         for tag in [
             "MAOMBOM056",
@@ -113,13 +125,14 @@ CADASTRO_BOMBAS = {
             "MAOMBOM061",
         ]
     },
+    # Bombas de Água Gelada Primária (BAGP): 6212-ZZ-C3 (LA) e 6312-ZZ-C3 (LNA) | 1650 a 1750 RPM
     **{
         tag: {
             "tipo": "Bomba",
-            "subtipo": "Água Gelada Primária",
+            "subtipo": "Água Gelada Primária (BAGP)",
             "trecho_bhs": None,
-            "rolamento_la": None,
-            "rolamento_loa": None,
+            "rolamento_la": "6212-ZZ-C3",
+            "rolamento_lna": "6312-ZZ-C3",
             "rpm_min": 1650,
             "rpm_max": 1750,
             "rpm_nominal": 1700,
@@ -139,13 +152,14 @@ CADASTRO_BOMBAS = {
             "MAOMBOM031",
         ]
     },
+    # Bombas de Água Condensada (BAC): 6314-C3 | 1500 a 1650 RPM
     **{
         tag: {
             "tipo": "Bomba",
-            "subtipo": "Água Condensada",
+            "subtipo": "Água Condensada (BAC)",
             "trecho_bhs": None,
-            "rolamento_la": None,
-            "rolamento_loa": None,
+            "rolamento_la": "6314-C3",
+            "rolamento_lna": "6314-C3",
             "rpm_min": 1500,
             "rpm_max": 1650,
             "rpm_nominal": 1575,
@@ -168,7 +182,7 @@ CADASTRO_BOMBAS = {
 }
 
 # --- 2. CADASTRO DE MOTORREDUTORES DAS ESTEIRAS (BHS) ---
-# Formato: TAG: (Trecho, BHS, Rolamento LA, Rolamento LOA) — todos blindados
+# Formato: TAG: (Trecho, BHS, Rolamento LA, Rolamento LNA) — todos blindados
 DADOS_BHS_RAW = {
     # Azul (MCP1)
     "MAOESLP051": ("TL1.3", "Azul (MCP1)", "6306-2Z", "6205-2Z"),
@@ -238,7 +252,7 @@ CADASTRO_MOTORREDUTORES = {
         "subtipo": f"BHS {bhs}",
         "trecho_bhs": trecho_bhs,
         "rolamento_la": rol_la,
-        "rolamento_loa": rol_loa,
+        "rolamento_lna": rol_lna,
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
@@ -247,7 +261,7 @@ CADASTRO_MOTORREDUTORES = {
         "highcut": 9500,
         "lp_env": 500,
     }
-    for tag, (trecho_bhs, bhs, rol_la, rol_loa) in DADOS_BHS_RAW.items()
+    for tag, (trecho_bhs, bhs, rol_la, rol_lna) in DADOS_BHS_RAW.items()
 }
 
 CADASTRO_ATIVOS = {**CADASTRO_BOMBAS, **CADASTRO_MOTORREDUTORES}
@@ -257,7 +271,7 @@ CONFIG_PADRAO_OUTROS = {
         "subtipo": "Não Especificado",
         "trecho_bhs": None,
         "rolamento_la": None,
-        "rolamento_loa": None,
+        "rolamento_lna": None,
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
@@ -270,7 +284,7 @@ CONFIG_PADRAO_OUTROS = {
         "subtipo": "Motorredutor (Não Cadastrado)",
         "trecho_bhs": None,
         "rolamento_la": None,
-        "rolamento_loa": None,
+        "rolamento_lna": None,
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
@@ -281,8 +295,6 @@ CONFIG_PADRAO_OUTROS = {
     },
 }
 
-RPM_BASE_REFERENCIA = 1750.0
-FREQUENCIAS_FALHA_BASE = {"BPFO": 83.0, "BPFI": 128.4, "BSF": 53.1}
 NOMES_COMPONENTES = {
     "BPFO": "Pista Externa (BPFO)",
     "BPFI": "Pista Interna (BPFI)",
@@ -319,8 +331,26 @@ def obter_perfil_ativo(trecho, tipo_selecionado):
     return perfil
 
 
+def obter_multiplicadores_rolamento(modelo_rolamento):
+    """Retorna os multiplicadores BPFO, BPFI e BSF (em ordens de fr) para o rolamento."""
+    if not modelo_rolamento:
+        return MULTIPLICADORES_ROLAMENTOS["PADRAO"], "Padrão Genérico"
+    codigo_base = modelo_rolamento.upper().split("-")[0].strip()
+    if codigo_base in MULTIPLICADORES_ROLAMENTOS:
+        return MULTIPLICADORES_ROLAMENTOS[codigo_base], modelo_rolamento
+    return MULTIPLICADORES_ROLAMENTOS["PADRAO"], f"{modelo_rolamento} (Padrão)"
+
+
 def enviar_para_planilha(
-    data_hora, tipo, subtipo, trecho, rpm_faixa, nome_arquivo, status_geral
+    data_hora,
+    tipo,
+    subtipo,
+    trecho,
+    lado_coleta,
+    rolamento_usado,
+    rpm_faixa,
+    nome_arquivo,
+    status_geral,
 ):
     if "SUA_URL" in WEBHOOK_SHEETS_URL:
         return
@@ -330,8 +360,9 @@ def enviar_para_planilha(
         "arquivo": nome_arquivo,
         "status": status_geral,
         "obs": (
-            f"Ativo: {tipo} ({subtipo}) | {rpm_faixa} | Welch Mediana |"
-            " Horário Manaus (AMT)"
+            f"Ativo: {tipo} ({subtipo}) | Lado: {lado_coleta} | Rolamento:"
+            f" {rolamento_usado} | {rpm_faixa} | Welch Mediana | Horário"
+            " Manaus (AMT)"
         ),
     }
     try:
@@ -383,14 +414,18 @@ def calcular_espectro_welch_mediana(envelope, sr):
     return freqs, mag
 
 
-def analisar_espectro_envoltoria(fft_freqs, fft_mag, rpm_min, rpm_max):
-    fator_min = rpm_min / RPM_BASE_REFERENCIA
-    fator_max = rpm_max / RPM_BASE_REFERENCIA
+def analisar_espectro_envoltoria(
+    fft_freqs, fft_mag, rpm_min, rpm_max, multiplicadores
+):
+    """Modula BPFO, BPFI e BSF a partir da rotação (RPM/60) e dos multiplicadores do rolamento."""
+    fr_min = rpm_min / 60.0
+    fr_max = rpm_max / 60.0
     resultados = {}
 
-    for codigo, freq_ref in FREQUENCIAS_FALHA_BASE.items():
-        f_low = freq_ref * fator_min
-        f_high = freq_ref * fator_max
+    for codigo in ["BPFO", "BPFI", "BSF"]:
+        mult = multiplicadores[codigo]
+        f_low = mult * fr_min
+        f_high = mult * fr_max
 
         mask_1x = (fft_freqs >= f_low) & (fft_freqs <= f_high)
         margem = max(12.0, (f_high - f_low) * 1.5)
@@ -404,7 +439,7 @@ def analisar_espectro_envoltoria(fft_freqs, fft_mag, rpm_min, rpm_max):
             float(np.median(fft_mag[mask_viz]))
             if np.any(mask_viz)
             else float(
-                np.median(fft_mag[(fft_freqs >= 10) & (fft_freqs <= 350)])
+                np.median(fft_mag[(fft_freqs >= 10) & (fft_freqs <= 600)])
             )
         )
         ruido_fundo = max(ruido_fundo, 1e-9)
@@ -468,6 +503,7 @@ def analisar_espectro_envoltoria(fft_freqs, fft_mag, rpm_min, rpm_max):
             )
 
         resultados[codigo] = {
+            "mult": mult,
             "f_low": f_low,
             "f_high": f_high,
             "snr_max": snr_max,
@@ -520,6 +556,8 @@ def aplicar_marca_vinci_graficos(fig, logo_img, data_assinatura):
 def gerar_pagina_laudo(
     trecho,
     perfil,
+    lado_coleta,
+    rolamento_analisado,
     nome_arquivo,
     data_assinatura,
     rpm_faixa_str,
@@ -543,7 +581,7 @@ def gerar_pagina_laudo(
     aceita_lub = perfil["aceita_lubrificacao"]
     trecho_bhs = perfil.get("trecho_bhs")
     rol_la = perfil.get("rolamento_la")
-    rol_loa = perfil.get("rolamento_loa")
+    rol_lna = perfil.get("rolamento_lna")
 
     fonte = "DejaVu Sans"
     cor_navy = "#0a1f3d"
@@ -647,14 +685,14 @@ def gerar_pagina_laudo(
     col_esq = [
         ("Tag / Trecho:", trecho),
         ("Equipamento:", equip_label),
-        ("Faixa de Rotação:", rpm_faixa_str),
+        ("Mancal / Rolamento:", f"{lado_coleta} — {rolamento_analisado}"),
         (
             "Aceita Lubrificação:",
             "Sim" if aceita_lub else "Não (Rolamento Blindado)",
         ),
     ]
     col_dir = [
-        ("Unidade:", "Aeroporto de Manaus (MAO)"),
+        ("Faixa de Rotação:", rpm_faixa_str),
         ("Banda Isolada:", f"{low_ef:.0f} Hz a {high_ef:.0f} Hz"),
         ("Método Espectral:", "Welch (Mediana)"),
         ("Fator de Crista:", f"{fator_crista:.2f}"),
@@ -667,39 +705,39 @@ def gerar_pagina_laudo(
             y_pos,
             lbl_e,
             color=cor_subtexto,
-            fontsize=8.2,
+            fontsize=8.1,
             fontweight="bold",
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.245,
+            0.255,
             y_pos,
             val_e,
             color=cor_texto,
-            fontsize=8.2,
+            fontsize=8.1,
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.55,
+            0.57,
             y_pos,
             lbl_d,
             color=cor_subtexto,
-            fontsize=8.2,
+            fontsize=8.1,
             fontweight="bold",
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.715,
+            0.735,
             y_pos,
             val_d,
             color=cor_texto,
-            fontsize=8.2,
+            fontsize=8.1,
             va="center",
             ha="left",
             family=fonte,
@@ -707,10 +745,10 @@ def gerar_pagina_laudo(
         y_pos -= 0.022
 
     info_extra = f"Arquivo analisado: {nome_arquivo}"
-    if rol_la and rol_loa:
+    if rol_la and rol_lna:
         info_extra = (
-            f"Rolamentos Cadastrados: LA = {rol_la}  |  LOA = {rol_loa}   •  "
-            f" Arquivo: {nome_arquivo}"
+            f"Cadastro do Ativo: LA (Acoplado) = {rol_la}  |  LNA (Não"
+            f" Acoplado) = {rol_lna}   •   Arquivo: {nome_arquivo}"
         )
 
     ax.text(
@@ -718,7 +756,7 @@ def gerar_pagina_laudo(
         0.725,
         info_extra,
         color=cor_subtexto,
-        fontsize=7.6,
+        fontsize=7.4,
         style="italic",
         va="center",
         ha="left",
@@ -769,7 +807,7 @@ def gerar_pagina_laudo(
         )
 
         titulo_comp = (
-            f"{NOMES_COMPONENTES[codigo]}   •   Janela:"
+            f"{NOMES_COMPONENTES[codigo]} ({info['mult']:.2f}x)  •  Janela:"
             f" {info['f_low']:.2f} a {info['f_high']:.2f} Hz"
         )
         ax.text(
@@ -777,7 +815,7 @@ def gerar_pagina_laudo(
             y_card + 0.060,
             titulo_comp,
             color=cor_navy,
-            fontsize=8.6,
+            fontsize=8.5,
             fontweight="bold",
             va="center",
             ha="left",
@@ -1017,7 +1055,9 @@ def gerar_pagina_laudo(
     return fig
 
 
-def processar_automatico(caminho_audio, trecho, perfil, logo_img):
+def processar_automatico(
+    caminho_audio, trecho, perfil, lado_coleta, logo_img
+):
     nome_arquivo = os.path.basename(caminho_audio)
     agora_manaus = obter_agora_manaus()
     data_assinatura = agora_manaus.strftime("%d/%m/%Y às %H:%M:%S (Manaus)")
@@ -1028,6 +1068,15 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
     rpm_max = perfil["rpm_max"]
     rpm_faixa_str = f"{rpm_min} a {rpm_max} RPM"
     aceita_lub = perfil["aceita_lubrificacao"]
+
+    modelo_rol = (
+        perfil["rolamento_la"]
+        if lado_coleta == "LA"
+        else perfil["rolamento_lna"]
+    )
+    multiplicadores, rolamento_label = obter_multiplicadores_rolamento(
+        modelo_rol
+    )
 
     y, sr = librosa.load(caminho_audio, sr=None)
     sinal_isolado, envelope, low_ef, high_ef = isolar_envelope_rolamento(
@@ -1040,16 +1089,19 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
 
     fft_freqs, fft_mag = calcular_espectro_welch_mediana(envelope, sr)
     analise_pistas = analisar_espectro_envoltoria(
-        fft_freqs, fft_mag, rpm_min, rpm_max
+        fft_freqs, fft_mag, rpm_min, rpm_max, multiplicadores
     )
+
+    # Limite superior dinâmico no eixo X para sempre exibir 1x e 2x de BPFI
+    xlim_max = max(350.0, analise_pistas["BPFI"]["f_high"] * 2.15)
 
     # --- PÁGINA 1: GRÁFICOS ---
     fig_graficos = plt.figure(figsize=(12, 11.5))
     plt.suptitle(
         f"ANÁLISE ISOLADA DE ROLAMENTO ({tipo.upper()} - {subtipo.upper()}) |"
-        f" TRECHO: {trecho}\nRotação: {rpm_faixa_str} | Arquivo:"
-        f" {nome_arquivo}",
-        fontsize=12,
+        f" TRECHO: {trecho}\nMancal: {lado_coleta} ({rolamento_label}) |"
+        f" Rotação: {rpm_faixa_str} | Arquivo: {nome_arquivo}",
+        fontsize=11.5,
         fontweight="bold",
         color="#0a1f3d",
         y=0.945,
@@ -1097,7 +1149,7 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
             color=cor,
             alpha=0.16,
             zorder=1,
-            label=f"Região {codigo} ({rpm_faixa_str})",
+            label=f"{codigo} ({f_low:.0f}-{f_high:.0f} Hz)",
         )
         ax3.axvline(
             x=f_high,
@@ -1137,12 +1189,12 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
             )
 
     ax3.set_title(
-        "3. Espectro de Envoltória — Método de Welch/Mediana (Faixa"
-        f" {rpm_faixa_str})"
+        f"3. Espectro de Envoltória — Welch/Mediana | Rolamento:"
+        f" {rolamento_label} ({rpm_faixa_str})"
     )
     ax3.set_xlabel("Frequência (Hz)")
     ax3.set_ylabel("Amplitude")
-    ax3.set_xlim(0, 350)
+    ax3.set_xlim(0, xlim_max)
     ax3.grid(True, linestyle="--", alpha=0.6)
     ax3.legend(loc="upper right", framealpha=0.92, fontsize=8.5)
 
@@ -1203,6 +1255,8 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
     fig_laudo = gerar_pagina_laudo(
         trecho=trecho,
         perfil=perfil,
+        lado_coleta=lado_coleta,
+        rolamento_analisado=rolamento_label,
         nome_arquivo=nome_arquivo,
         data_assinatura=data_assinatura,
         rpm_faixa_str=rpm_faixa_str,
@@ -1217,7 +1271,7 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
 
     # --- UNIFICAR EM UM ÚNICO PDF (2 PÁGINAS) ---
     caminho_pdf_unificado = (
-        f"VINCI_{trecho}_{tipo.replace(' ', '_')}_Relatorio.pdf"
+        f"VINCI_{trecho}_{lado_coleta}_{tipo.replace(' ', '_')}_Relatorio.pdf"
     )
     with PdfPages(caminho_pdf_unificado) as pdf:
         pdf.savefig(fig_graficos, bbox_inches="tight")
@@ -1231,11 +1285,13 @@ def processar_automatico(caminho_audio, trecho, perfil, logo_img):
         tipo,
         subtipo,
         trecho,
+        lado_coleta,
+        rolamento_label,
         rpm_faixa_str,
         nome_arquivo,
         status_geral,
     )
-    return caminho_pdf_unificado, status_geral, data_assinatura
+    return caminho_pdf_unificado, status_geral, data_assinatura, rolamento_label
 
 
 # ==============================================================================
@@ -1264,7 +1320,7 @@ with col_header:
         <div class="aero-banner" style="margin-bottom:0;">
             <div class="aero-tag">✈️ MANAUS • OPERAÇÃO AEROPORTUÁRIA • MANUTENÇÃO PREDITIVA</div>
             <div class="aero-title">Análise Acústica de Rolamentos</div>
-            <div class="aero-sub">Envoltória por Welch (Mediana), cadastro de Bombas e BHS e emissão de laudo técnico.</div>
+            <div class="aero-sub">BPFO/BPFI/BSF modulados por rolamento e RPM, Welch (Mediana) e laudo técnico.</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1277,16 +1333,24 @@ trecho_input = st.text_input(
     "📍 Código do Trecho / Tag (Ex: MAOMBOM061 ou MAOESLP054):",
     value="",
     max_chars=12,
-    placeholder="EX: MAOESLP054",
+    placeholder="EX: MAOMBOM061",
 )
 trecho_selecionado = trecho_input.upper().strip()
 
-# --- 2. TIPO DE ATIVO (FALLBACK SE A TAG NÃO ESTIVER CADASTRADA) ---
-tipo_ativo_manual = st.radio(
-    "⚙️ Tipo de Equipamento (caso a tag não esteja cadastrada):",
-    options=["Bomba", "Motorredutor"],
-    horizontal=True,
-)
+# --- 2. LADO DA COLETA E TIPO DE ATIVO ---
+col_lado, col_tipo = st.columns(2)
+with col_lado:
+    lado_opcao = st.radio(
+        "🔧 Lado da Coleta (Mancal):",
+        options=["LA (Lado Acoplado)", "LNA (Lado Não Acoplado)"],
+    )
+    lado_coleta = "LA" if lado_opcao.startswith("LA") else "LNA"
+
+with col_tipo:
+    tipo_ativo_manual = st.radio(
+        "⚙️ Tipo (se tag não cadastrada):",
+        options=["Bomba", "Motorredutor"],
+    )
 
 perfil_ativo = obter_perfil_ativo(trecho_selecionado, tipo_ativo_manual)
 tipo_ativo = perfil_ativo["tipo"]
@@ -1302,17 +1366,32 @@ if trecho_selecionado:
         if perfil_ativo["cadastrado"]
         else "Tag não cadastrada (usando faixa padrão)"
     )
-    detalhe_rol = ""
-    if perfil_ativo["rolamento_la"] and perfil_ativo["rolamento_loa"]:
-        detalhe_rol = (
-            f"\n\n**Trecho BHS:** `{perfil_ativo['trecho_bhs']}` • "
-            f"**Rolamento LA:** `{perfil_ativo['rolamento_la']}` • "
-            f"**Rolamento LOA:** `{perfil_ativo['rolamento_loa']}`"
-        )
+    rol_selecionado = (
+        perfil_ativo["rolamento_la"]
+        if lado_coleta == "LA"
+        else perfil_ativo["rolamento_lna"]
+    )
+    mults_preview, rol_label_preview = obter_multiplicadores_rolamento(
+        rol_selecionado
+    )
+    fr_min = perfil_ativo["rpm_min"] / 60.0
+    fr_max = perfil_ativo["rpm_max"] / 60.0
+
+    detalhe_bhs = (
+        f" • **Trecho BHS:** `{perfil_ativo['trecho_bhs']}`"
+        if perfil_ativo["trecho_bhs"]
+        else ""
+    )
     st.info(
-        f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}) • **Faixa de"
-        f" Rotação:** {perfil_ativo['rpm_min']} a {perfil_ativo['rpm_max']}"
-        f" RPM • **Lubrificação:** {lub_texto}{detalhe_rol}\n\n*{origem_tag}*"
+        f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs}\n\n"
+        f"**Mancal Selecionado:** `{lado_coleta}` • **Rolamento:**"
+        f" `{rol_label_preview}` • **Lubrificação:** {lub_texto}\n\n"
+        f"**Rotação:** {perfil_ativo['rpm_min']} a {perfil_ativo['rpm_max']}"
+        " RPM | **Janelas Calculadas:** "
+        f"BPFO `{mults_preview['BPFO']*fr_min:.1f}–{mults_preview['BPFO']*fr_max:.1f} Hz` • "
+        f"BPFI `{mults_preview['BPFI']*fr_min:.1f}–{mults_preview['BPFI']*fr_max:.1f} Hz` • "
+        f"BSF `{mults_preview['BSF']*fr_min:.1f}–{mults_preview['BSF']*fr_max:.1f} Hz`\n\n"
+        f"*{origem_tag}*"
     )
 
 # --- 3. UPLOAD DE ÁUDIO ---
@@ -1342,19 +1421,25 @@ if st.button("🚀 Gerar Relatório Técnico"):
             f.write(uploaded_file.getbuffer())
 
         with st.spinner(
-            f"Analisando {trecho_selecionado} com Welch/Mediana"
-            f" ({perfil_ativo['rpm_min']} a {perfil_ativo['rpm_max']} RPM)..."
+            f"Analisando {trecho_selecionado} ({lado_coleta}) com"
+            f" Welch/Mediana ({perfil_ativo['rpm_min']} a"
+            f" {perfil_ativo['rpm_max']} RPM)..."
         ):
-            pdf_gerado, status, emissao_str = processar_automatico(
-                caminho_temp, trecho_selecionado, perfil_ativo, logo_vinci
+            pdf_gerado, status, emissao_str, rol_usado = processar_automatico(
+                caminho_temp,
+                trecho_selecionado,
+                perfil_ativo,
+                lado_coleta,
+                logo_vinci,
             )
 
         with open(pdf_gerado, "rb") as file:
             st.session_state["pdf_bytes"] = file.read()
         st.session_state["pdf_nome"] = pdf_gerado
         st.session_state["ultimo_resumo"] = (
-            f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}) | **Trecho:**"
-            f" `{trecho_selecionado}`\n\n"
+            f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}) | **Tag:**"
+            f" `{trecho_selecionado}` | **Mancal:** `{lado_coleta}`"
+            f" (`{rol_usado}`)\n\n"
             f"**Rotação:** {perfil_ativo['rpm_min']} a"
             f" {perfil_ativo['rpm_max']} RPM | **Emissão:** {emissao_str}\n\n"
             f"**Diagnóstico:** {status}"

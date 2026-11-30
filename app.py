@@ -1,3 +1,4 @@
+import base64
 from datetime import datetime
 import os
 import re
@@ -16,8 +17,8 @@ import requests
 from scipy.signal import butter, hilbert, sosfiltfilt, welch
 import streamlit as st
 
-# --- URL DO SEU WEBHOOK DO GOOGLE SHEETS PESSOAL ---
-WEBHOOK_SHEETS_URL = "SUA_URL_DO_GOOGLE_APPS_SCRIPT_AQUI"
+# --- URL DO SEU WEBHOOK DO GOOGLE SHEETS / DRIVE ---
+WEBHOOK_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzif6IqPyGIsaZvfRd3EYvzRcq82rSSIOulHt3saXXq8GWbZ2Aw0ybgacCXruV6U92e/exec"
 
 # Caminho opcional para o logotipo da VINCI no repositório GitHub
 LOGO_VINCI_PATH = "vinci_logo.png"
@@ -383,34 +384,61 @@ def obter_multiplicadores_rolamento(modelo_rolamento):
 def enviar_para_planilha(
     data_hora,
     os_formatada,
-    tipo,
-    subtipo,
     trecho,
-    lado_coleta,
-    rol_tag,
-    rolamento_usado,
-    rpm_faixa,
-    nome_arquivo,
+    equipamento,
+    mancal,
+    rolamento,
+    fator_crista,
+    energia_db,
+    snr_bpfo,
+    snr_bpfi,
+    snr_bsf,
     status_geral,
+    caminho_pdf,
 ):
-    if "SUA_URL" in WEBHOOK_SHEETS_URL:
-        return
+    """Envia os indicadores numéricos e o PDF em Base64 para o Google Sheets e Drive."""
+    if not WEBHOOK_SHEETS_URL or "SUA_URL" in WEBHOOK_SHEETS_URL:
+        return False, "", "URL do webhook não configurada."
+
+    pdf_base64 = ""
+    pdf_nome = os.path.basename(caminho_pdf)
+    try:
+        with open(caminho_pdf, "rb") as f:
+            pdf_base64 = base64.b64encode(f.read()).decode("utf-8")
+    except Exception as e:
+        print(f"Erro ao codificar PDF: {e}")
+
     payload = {
         "data_hora": data_hora,
         "os": os_formatada,
         "trecho": trecho,
-        "arquivo": nome_arquivo,
+        "equipamento": equipamento,
+        "mancal": mancal,
+        "rolamento": rolamento,
+        "fator_crista": round(float(fator_crista), 2),
+        "energia_db": round(float(energia_db), 2),
+        "snr_bpfo": round(float(snr_bpfo), 2),
+        "snr_bpfi": round(float(snr_bpfi), 2),
+        "snr_bsf": round(float(snr_bsf), 2),
         "status": status_geral,
-        "obs": (
-            f"OS: {os_formatada} | Ativo: {tipo} ({subtipo}) | Mancal:"
-            f" {lado_coleta} ({rol_tag}) | Rolamento: {rolamento_usado} |"
-            f" {rpm_faixa} | Welch Mediana | Horário Manaus (AMT)"
-        ),
+        "pdf_base64": pdf_base64,
+        "pdf_nome": pdf_nome,
     }
+
     try:
-        requests.post(WEBHOOK_SHEETS_URL, json=payload, timeout=5)
+        resp = requests.post(WEBHOOK_SHEETS_URL, json=payload, timeout=30)
+        if resp.status_code == 200:
+            try:
+                dados_resp = resp.json()
+                if dados_resp.get("status") == "sucesso":
+                    return True, dados_resp.get("pdf_url", ""), ""
+                return False, "", dados_resp.get("mensagem", "Erro no Apps Script.")
+            except Exception:
+                return True, "", ""
+        return False, "", f"HTTP {resp.status_code}"
     except Exception as e:
         print(f"Erro ao enviar para planilha: {e}")
+        return False, "", str(e)
 
 
 def isolar_envelope_rolamento(y, sr, lowcut, highcut, lp_env):
@@ -1183,6 +1211,7 @@ def processar_automatico(
 
     tipo = perfil["tipo"]
     subtipo = perfil["subtipo"]
+    trecho_bhs = perfil.get("trecho_bhs")
     rpm_min = perfil["rpm_min"]
     rpm_max = perfil["rpm_max"]
     rpm_faixa_str = f"{rpm_min} a {rpm_max} RPM"
@@ -1348,7 +1377,7 @@ def processar_automatico(
     freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
     idx_lub = np.where((freqs >= low_ef) & (freqs <= min(high_ef, 5000)))[0]
     energia_lubrificacao = (
-        np.mean(S_db[idx_lub, :]) if len(idx_lub) > 0 else -100
+        float(np.mean(S_db[idx_lub, :])) if len(idx_lub) > 0 else -100.0
     )
 
     baixa_lubrificacao = (fator_crista > 6.0) or (energia_lubrificacao > -32.0)
@@ -1422,20 +1451,38 @@ def processar_automatico(
     plt.close(fig_graficos)
     plt.close(fig_laudo)
 
-    enviar_para_planilha(
-        data_assinatura,
-        os_formatada,
-        tipo,
-        subtipo,
-        trecho,
-        lado_coleta,
-        rol_tag,
-        rolamento_label,
-        rpm_faixa_str,
-        nome_arquivo,
-        status_geral,
+    equip_planilha = (
+        f"{tipo} — {subtipo} ({trecho_bhs})"
+        if trecho_bhs
+        else f"{tipo} — {subtipo}"
     )
-    return caminho_pdf_unificado, status_geral, data_assinatura, rolamento_label
+    mancal_planilha = f"{lado_coleta} ({rol_tag})"
+
+    salvou_ok, link_pdf_drive, erro_planilha = enviar_para_planilha(
+        data_hora=data_assinatura,
+        os_formatada=os_formatada,
+        trecho=trecho,
+        equipamento=equip_planilha,
+        mancal=mancal_planilha,
+        rolamento=rolamento_label,
+        fator_crista=fator_crista,
+        energia_db=energia_lubrificacao,
+        snr_bpfo=analise_pistas["BPFO"]["snr_max"],
+        snr_bpfi=analise_pistas["BPFI"]["snr_max"],
+        snr_bsf=analise_pistas["BSF"]["snr_max"],
+        status_geral=status_geral,
+        caminho_pdf=caminho_pdf_unificado,
+    )
+
+    return (
+        caminho_pdf_unificado,
+        status_geral,
+        data_assinatura,
+        rolamento_label,
+        salvou_ok,
+        link_pdf_drive,
+        erro_planilha,
+    )
 
 
 # ==============================================================================
@@ -1617,6 +1664,9 @@ if "pdf_bytes" not in st.session_state:
     st.session_state["pdf_bytes"] = None
     st.session_state["pdf_nome"] = None
     st.session_state["ultimo_resumo"] = None
+    st.session_state["salvou_ok"] = None
+    st.session_state["link_drive"] = ""
+    st.session_state["erro_planilha"] = ""
 
 if st.button("🚀 Gerar Relatório Técnico"):
     if not trecho_selecionado:
@@ -1646,9 +1696,17 @@ if st.button("🚀 Gerar Relatório Técnico"):
 
         with st.spinner(
             f"Analisando {trecho_selecionado} — OS {os_formatada}"
-            f" ({lado_coleta}/{rol_tag}) com Welch/Mediana..."
+            f" ({lado_coleta}/{rol_tag}) e registrando na planilha..."
         ):
-            pdf_gerado, status, emissao_str, rol_usado = processar_automatico(
+            (
+                pdf_gerado,
+                status,
+                emissao_str,
+                rol_usado,
+                salvou_ok,
+                link_pdf_drive,
+                erro_planilha,
+            ) = processar_automatico(
                 caminho_temp,
                 trecho_selecionado,
                 os_formatada,
@@ -1661,6 +1719,9 @@ if st.button("🚀 Gerar Relatório Técnico"):
         with open(pdf_gerado, "rb") as file:
             st.session_state["pdf_bytes"] = file.read()
         st.session_state["pdf_nome"] = pdf_gerado
+        st.session_state["salvou_ok"] = salvou_ok
+        st.session_state["link_drive"] = link_pdf_drive
+        st.session_state["erro_planilha"] = erro_planilha
         st.session_state["ultimo_resumo"] = (
             f"**OS:** `{os_formatada}` | **Tag:** `{trecho_selecionado}` |"
             f" **Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']})\n\n"
@@ -1671,7 +1732,17 @@ if st.button("🚀 Gerar Relatório Técnico"):
         )
 
 if st.session_state["pdf_bytes"] is not None:
-    st.success("✅ Relatório emitido e registrado com sucesso!")
+    if st.session_state["salvou_ok"]:
+        msg_sucesso = "✅ Relatório emitido, registrado na planilha e salvo no Google Drive!"
+        if st.session_state["link_drive"]:
+            msg_sucesso += f" [Abrir PDF no Drive]({st.session_state['link_drive']})"
+        st.success(msg_sucesso)
+    else:
+        st.warning(
+            "⚠️ Relatório PDF gerado, mas houve falha ao registrar na planilha:"
+            f" `{st.session_state['erro_planilha']}`"
+        )
+
     st.info(st.session_state["ultimo_resumo"])
 
     st.download_button(

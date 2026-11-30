@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import librosa
 import librosa.display
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch
 import matplotlib.pyplot as plt
 import numpy as np
@@ -325,11 +326,9 @@ def extrair_metadados_audio(nome_arquivo):
     """
     nome_upper = nome_arquivo.upper()
 
-    # Extrai tag no padrão VINCI (ex: MAOMBOM061, MAOESLP054)
     match_tag = re.search(r"(MAO[A-Z]{3,5}\d{3})", nome_upper)
     tag_audio = match_tag.group(1) if match_tag else None
 
-    # Extrai ROL1 ou ROL2
     match_rol = re.search(r"ROL[\s_-]*([12])\b", nome_upper)
     if not match_rol:
         match_rol = re.search(r"ROL([12])", nome_upper)
@@ -559,40 +558,117 @@ def analisar_espectro_envoltoria(
     return resultados
 
 
-def aplicar_marca_vinci_graficos(fig, logo_img, data_assinatura):
-    header_ax = fig.add_axes([0.0, 0.965, 1.0, 0.035])
-    header_ax.set_facecolor("#0a1f3d")
+def aplicar_cabecalho_graficos(
+    fig,
+    logo_img,
+    data_assinatura,
+    tipo,
+    subtipo,
+    trecho,
+    os_formatada,
+    lado_coleta,
+    rol_tag,
+    rolamento_label,
+    rpm_faixa_str,
+    nome_arquivo,
+):
+    """Desenha barra institucional, título à esquerda e logo isolada à direita (sem sobreposição)."""
+    fonte = "DejaVu Sans"
+    cor_navy = "#0a1f3d"
+    cor_azul = "#0284c7"
+
+    # Barra superior institucional em largura total (idêntica à Página 2)
+    header_ax = fig.add_axes([0.0, 0.945, 1.0, 0.055])
+    header_ax.set_facecolor(cor_navy)
     header_ax.set_xticks([])
     header_ax.set_yticks([])
     for spine in header_ax.spines.values():
         spine.set_visible(False)
 
     header_ax.text(
-        0.015,
+        0.04,
         0.5,
         "VINCI AIRPORTS  |  INSPEÇÃO PREDITIVA AEROPORTUÁRIA — MANAUS (AMT)",
-        color="#e0f2fe",
-        fontsize=9.5,
+        color="#f8fafc",
+        fontsize=8.8,
         fontweight="bold",
         va="center",
         ha="left",
-        family="DejaVu Sans",
+        family=fonte,
     )
     header_ax.text(
-        0.985,
+        0.96,
         0.5,
         f"Emissão: {data_assinatura}",
         color="#7dd3fc",
-        fontsize=9,
+        fontsize=8.0,
         va="center",
         ha="right",
-        family="DejaVu Sans",
+        family=fonte,
     )
 
+    # Bloco de título alinhado à esquerda (área livre até x=0.78)
+    fig.text(
+        0.05,
+        0.928,
+        f"ANÁLISE ISOLADA DE ROLAMENTO — {tipo.upper()}",
+        color=cor_navy,
+        fontsize=11.0,
+        fontweight="bold",
+        va="top",
+        ha="left",
+        family=fonte,
+    )
+    fig.text(
+        0.05,
+        0.906,
+        f"{subtipo}  |  TAG: {trecho}  |  OS: {os_formatada}",
+        color=cor_azul,
+        fontsize=8.8,
+        fontweight="bold",
+        va="top",
+        ha="left",
+        family=fonte,
+    )
+    fig.text(
+        0.05,
+        0.888,
+        f"Mancal: {lado_coleta} ({rol_tag} - {rolamento_label})  |  Rotação:"
+        f" {rpm_faixa_str}",
+        color="#334155",
+        fontsize=8.0,
+        va="top",
+        ha="left",
+        family=fonte,
+    )
+    fig.text(
+        0.05,
+        0.872,
+        f"Arquivo: {nome_arquivo}",
+        color="#64748b",
+        fontsize=7.4,
+        style="italic",
+        va="top",
+        ha="left",
+        family=fonte,
+    )
+
+    # Logo isolada no canto superior direito (sem encostar no título)
     if logo_img is not None:
-        logo_ax = fig.add_axes([0.88, 0.91, 0.10, 0.05])
+        logo_ax = fig.add_axes([0.80, 0.870, 0.15, 0.062])
         logo_ax.axis("off")
         logo_ax.imshow(logo_img)
+
+    # Linha divisória limpa abaixo do cabeçalho
+    fig.add_artist(
+        Line2D(
+            [0.05, 0.95],
+            [0.856, 0.856],
+            transform=fig.transFigure,
+            color=cor_azul,
+            linewidth=1.4,
+        )
+    )
 
 
 def gerar_pagina_laudo(
@@ -647,22 +723,22 @@ def gerar_pagina_laudo(
         )
     )
     ax.text(
-        0.05,
+        0.04,
         0.973,
-        "VINCI AIRPORTS  |  INSPEÇÃO PREDITIVA AEROPORTUÁRIA",
+        "VINCI AIRPORTS  |  INSPEÇÃO PREDITIVA AEROPORTUÁRIA — MANAUS (AMT)",
         color="#f8fafc",
-        fontsize=9.5,
+        fontsize=8.8,
         fontweight="bold",
         va="center",
         ha="left",
         family=fonte,
     )
     ax.text(
-        0.95,
+        0.96,
         0.973,
         f"Emissão: {data_assinatura}",
         color="#7dd3fc",
-        fontsize=8.2,
+        fontsize=8.0,
         va="center",
         ha="right",
         family=fonte,
@@ -679,7 +755,7 @@ def gerar_pagina_laudo(
         0.908,
         "LAUDO TÉCNICO DE INSPEÇÃO PREDITIVA",
         color=cor_navy,
-        fontsize=14.5,
+        fontsize=14.0,
         fontweight="bold",
         va="center",
         ha="center",
@@ -691,7 +767,7 @@ def gerar_pagina_laudo(
         "Análise Acústica de Rolamentos por Envoltória — Aeroporto de Manaus"
         " (MAO)",
         color=cor_subtexto,
-        fontsize=8.8,
+        fontsize=8.6,
         va="center",
         ha="center",
         family=fonte,
@@ -1141,48 +1217,63 @@ def processar_automatico(
 
     xlim_max = max(350.0, analise_pistas["BPFI"]["f_high"] * 2.15)
 
-    # --- PÁGINA 1: GRÁFICOS ---
-    fig_graficos = plt.figure(figsize=(12, 11.5))
-    plt.suptitle(
-        f"ANÁLISE ISOLADA DE ROLAMENTO ({tipo.upper()} - {subtipo.upper()}) |"
-        f" TAG: {trecho} | OS: {os_formatada}\nMancal: {lado_coleta} ({rol_tag}"
-        f" - {rolamento_label}) | Rotação: {rpm_faixa_str} | Arquivo:"
-        f" {nome_arquivo}",
-        fontsize=11.0,
-        fontweight="bold",
-        color="#0a1f3d",
-        y=0.945,
+    # --- PÁGINA 1: GRÁFICOS EM FORMATO A4 PADRONIZADO ---
+    fig_graficos = plt.figure(figsize=(8.27, 11.69), facecolor="white")
+
+    aplicar_cabecalho_graficos(
+        fig=fig_graficos,
+        logo_img=logo_img,
+        data_assinatura=data_assinatura,
+        tipo=tipo,
+        subtipo=subtipo,
+        trecho=trecho,
+        os_formatada=os_formatada,
+        lado_coleta=lado_coleta,
+        rol_tag=rol_tag,
+        rolamento_label=rolamento_label,
+        rpm_faixa_str=rpm_faixa_str,
+        nome_arquivo=nome_arquivo,
     )
 
-    ax1 = plt.subplot(3, 1, 1)
+    ax1 = fig_graficos.add_subplot(3, 1, 1)
     tempo = np.linspace(0, len(y) / sr, len(envelope))
-    ax1.plot(tempo, envelope, color="#0284c7", alpha=0.9)
+    ax1.plot(tempo, envelope, color="#0284c7", alpha=0.9, linewidth=0.9)
     ax1.set_title(
         "1. Envelope Isolado de Rolamento (Banda"
-        f" {low_ef:.0f} Hz - {high_ef:.0f} Hz)"
+        f" {low_ef:.0f} Hz - {high_ef:.0f} Hz)",
+        fontsize=9.5,
+        fontweight="bold",
+        color="#0a1f3d",
     )
-    ax1.set_ylabel("Amplitude")
+    ax1.set_ylabel("Amplitude", fontsize=8.5)
+    ax1.tick_params(labelsize=8)
     ax1.grid(True, linestyle="--", alpha=0.6)
 
-    ax2 = plt.subplot(3, 1, 2)
+    ax2 = fig_graficos.add_subplot(3, 1, 2)
     img = librosa.display.specshow(
         S_db, sr=sr, x_axis="time", y_axis="log", cmap="magma", ax=ax2
     )
     ax2.set_ylim(low_ef, high_ef)
     ax2.set_title(
         "2. Espectrograma Isolado (Faixa de Rolamento:"
-        f" {low_ef:.0f} Hz - {high_ef:.0f} Hz)"
+        f" {low_ef:.0f} Hz - {high_ef:.0f} Hz)",
+        fontsize=9.5,
+        fontweight="bold",
+        color="#0a1f3d",
     )
-    ax2.set_ylabel("Freq (Hz)")
-    plt.colorbar(img, ax=ax2, format="%+2.0f dB")
+    ax2.set_xlabel("Tempo (s)", fontsize=8.5)
+    ax2.set_ylabel("Freq (Hz)", fontsize=8.5)
+    ax2.tick_params(labelsize=8)
+    cbar = plt.colorbar(img, ax=ax2, format="%+2.0f dB")
+    cbar.ax.tick_params(labelsize=7.5)
 
-    ax3 = plt.subplot(3, 1, 3)
+    ax3 = fig_graficos.add_subplot(3, 1, 3)
     ax3.plot(
         fft_freqs,
         fft_mag,
         color="#0f172a",
-        linewidth=1.2,
-        label="Espectro de Envoltória (Welch Mediana)",
+        linewidth=1.1,
+        label="Envoltória (Welch Mediana)",
         zorder=3,
     )
 
@@ -1202,7 +1293,7 @@ def processar_automatico(
             x=f_high,
             color=cor,
             linestyle="--",
-            linewidth=1.4,
+            linewidth=1.2,
             alpha=0.8,
             zorder=2,
         )
@@ -1221,32 +1312,37 @@ def processar_automatico(
                 [info["freq_dominante"]],
                 [info["pico_dominante"]],
                 color=cor,
-                s=55,
+                s=45,
                 zorder=5,
                 edgecolors="black",
             )
             ax3.annotate(
                 f"{codigo}: {info['freq_dominante']:.1f} Hz",
                 xy=(info["freq_dominante"], info["pico_dominante"]),
-                xytext=(4, 6),
+                xytext=(4, 5),
                 textcoords="offset points",
-                fontsize=8,
+                fontsize=7.5,
                 fontweight="bold",
                 color=cor,
             )
 
     ax3.set_title(
         f"3. Espectro de Envoltória — Welch/Mediana | Rolamento:"
-        f" {rolamento_label} ({rpm_faixa_str})"
+        f" {rolamento_label} ({rpm_faixa_str})",
+        fontsize=9.5,
+        fontweight="bold",
+        color="#0a1f3d",
     )
-    ax3.set_xlabel("Frequência (Hz)")
-    ax3.set_ylabel("Amplitude")
+    ax3.set_xlabel("Frequência (Hz)", fontsize=8.5)
+    ax3.set_ylabel("Amplitude", fontsize=8.5)
     ax3.set_xlim(0, xlim_max)
+    ax3.tick_params(labelsize=8)
     ax3.grid(True, linestyle="--", alpha=0.6)
-    ax3.legend(loc="upper right", framealpha=0.92, fontsize=8.5)
+    ax3.legend(loc="upper right", framealpha=0.92, fontsize=7.5)
 
-    plt.tight_layout(rect=[0, 0, 1, 0.89])
-    aplicar_marca_vinci_graficos(fig_graficos, logo_img, data_assinatura)
+    fig_graficos.subplots_adjust(
+        left=0.11, right=0.94, top=0.825, bottom=0.055, hspace=0.42
+    )
 
     # --- INDICADORES DE LUBRIFICAÇÃO / IMPULSIVIDADE ---
     rms_env = np.sqrt(np.mean(envelope**2))
@@ -1318,13 +1414,13 @@ def processar_automatico(
         logo_img=logo_img,
     )
 
-    # --- UNIFICAR EM UM ÚNICO PDF (2 PÁGINAS) ---
+    # --- UNIFICAR EM UM ÚNICO PDF (2 PÁGINAS A4) ---
     os_limpa = os_formatada.replace(".", "")
     caminho_pdf_unificado = (
         f"VINCI_{trecho}_OS{os_limpa}_{lado_coleta}_{rol_tag}_Relatorio.pdf"
     )
     with PdfPages(caminho_pdf_unificado) as pdf:
-        pdf.savefig(fig_graficos, bbox_inches="tight")
+        pdf.savefig(fig_graficos)
         pdf.savefig(fig_laudo)
 
     plt.close(fig_graficos)
@@ -1403,7 +1499,7 @@ with col_os:
         if os_valida:
             st.caption(f"✅ OS formatada: **{os_formatada}**")
         else:
-            st.caption("⚠️ Digite exatamente 6 números (ex.: 123456).")
+            st.caption("⚠️ Informe exatamente 6 dígitos numéricos (ex.: 123456).")
 
 # Fallback de tipo apenas se a tag não estiver no cadastro
 tipo_ativo_manual = "Bomba"
@@ -1434,33 +1530,34 @@ if uploaded_file is not None:
     )
 
     if trecho_selecionado:
-        # Verifica se a tag do áudio confere com a tag digitada
         if tag_audio is None:
             if trecho_selecionado not in uploaded_file.name.upper():
                 erros_intertravamento.append(
-                    "Não foi possível identificar a tag"
-                    f" **`{trecho_selecionado}`** no nome do áudio"
-                    f" (`{uploaded_file.name}`). Ajuste a tag digitada ou"
-                    " renomeie o arquivo de áudio."
+                    "**Inconsistência de Identificação:** Não foi possível"
+                    f" localizar a tag informada (`{trecho_selecionado}`) na"
+                    f" nomenclatura do arquivo de áudio (`{uploaded_file.name}`)."
+                    " Verifique o código digitado ou padronize o nome do"
+                    " arquivo antes de prosseguir."
                 )
         elif tag_audio != trecho_selecionado:
             erros_intertravamento.append(
-                f"Divergência de Tag! Você digitou **`{trecho_selecionado}`**,"
-                f" mas o áudio pertence à tag **`{tag_audio}`**. Ajeite a tag"
-                " digitada ou selecione o áudio correto."
+                "**Inconsistência de Identificação:** A tag informada"
+                f" (`{trecho_selecionado}`) não corresponde à tag detectada no"
+                f" arquivo de áudio (`{tag_audio}`). Verifique o código"
+                " inserido ou selecione o arquivo correspondente ao ativo."
             )
 
-    # Verifica identificação automática de ROL1 (LNA) ou ROL2 (LA)
     if lado_coleta is None:
         erros_intertravamento.append(
-            f"O nome do áudio (`{uploaded_file.name}`) não informa **ROL1**"
-            " (LNA - Não Acoplado) ou **ROL2** (LA - Acoplado). Renomeie o"
-            " arquivo incluindo ROL1 ou ROL2."
+            "**Nomenclatura Incompleta:** O arquivo de áudio"
+            f" (`{uploaded_file.name}`) não identifica o mancal avaliado"
+            " (`ROL1` para LNA ou `ROL2` para LA). Padronize o nome do"
+            " arquivo para habilitar a emissão do laudo."
         )
 
     if erros_intertravamento:
         for msg in erros_intertravamento:
-            st.error(f"🚫 **Intertravamento:** {msg}")
+            st.error(f"🚫 {msg}")
     elif trecho_selecionado:
         intertravamento_ok = True
 
@@ -1528,20 +1625,23 @@ if "pdf_bytes" not in st.session_state:
 if st.button("🚀 Gerar Relatório Técnico"):
     if not trecho_selecionado:
         st.error(
-            "⚠️ Preencha o código da Tag antes de gerar o relatório."
+            "⚠️ **Campo Obrigatório:** Informe o código da Tag do equipamento"
+            " antes de gerar o laudo."
         )
     elif not os_valida:
         st.error(
-            "⚠️ Preencha o número da OS com exatamente 6 dígitos (ex.: 123456)."
+            "⚠️ **OS Inválida:** Informe o número da Ordem de Serviço com"
+            " exatamente 6 dígitos numéricos (ex.: 123456)."
         )
     elif uploaded_file is None:
         st.error(
-            "⚠️ Selecione um arquivo de áudio (.mp3, .wav ou .mpeg) primeiro."
+            "⚠️ **Arquivo Ausente:** Selecione o arquivo de áudio"
+            " (.mp3, .wav ou .mpeg) antes de prosseguir."
         )
     elif not intertravamento_ok:
         st.error(
-            "🚫 Relatório bloqueado pelo intertravamento. Corrija a Tag ou o"
-            " nome do arquivo de áudio conforme o aviso acima."
+            "🚫 **Emissão Bloqueada:** Resolva a inconsistência de"
+            " identificação indicada acima antes de gerar o laudo técnico."
         )
     else:
         caminho_temp = uploaded_file.name

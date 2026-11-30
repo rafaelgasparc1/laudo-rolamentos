@@ -1,5 +1,6 @@
 from datetime import datetime
 import os
+import re
 import textwrap
 from zoneinfo import ZoneInfo
 
@@ -316,6 +317,46 @@ def carregar_logo_vinci():
     return None
 
 
+def extrair_metadados_audio(nome_arquivo):
+    """Extrai TAG e ROL1/ROL2 do nome do arquivo de áudio.
+
+    ROL1 -> LNA (Lado Não Acoplado)
+    ROL2 -> LA (Lado Acoplado)
+    """
+    nome_upper = nome_arquivo.upper()
+
+    # Extrai tag no padrão VINCI (ex: MAOMBOM061, MAOESLP054)
+    match_tag = re.search(r"(MAO[A-Z]{3,5}\d{3})", nome_upper)
+    tag_audio = match_tag.group(1) if match_tag else None
+
+    # Extrai ROL1 ou ROL2
+    match_rol = re.search(r"ROL[\s_-]*([12])\b", nome_upper)
+    if not match_rol:
+        match_rol = re.search(r"ROL([12])", nome_upper)
+
+    if match_rol:
+        num_rol = match_rol.group(1)
+        if num_rol == "1":
+            lado_coleta = "LNA"
+            rol_tag = "ROL1"
+        else:
+            lado_coleta = "LA"
+            rol_tag = "ROL2"
+    else:
+        lado_coleta = None
+        rol_tag = None
+
+    return tag_audio, lado_coleta, rol_tag
+
+
+def formatar_os(os_texto):
+    """Recebe 6 dígitos (sem pontuação) e retorna no formato '123.123'."""
+    digitos = re.sub(r"\D", "", os_texto or "")
+    if len(digitos) == 6:
+        return f"{digitos[:3]}.{digitos[3:]}", True
+    return digitos, False
+
+
 def obter_perfil_ativo(trecho, tipo_selecionado):
     if trecho in CADASTRO_ATIVOS:
         perfil = dict(CADASTRO_ATIVOS[trecho])
@@ -332,7 +373,6 @@ def obter_perfil_ativo(trecho, tipo_selecionado):
 
 
 def obter_multiplicadores_rolamento(modelo_rolamento):
-    """Retorna os multiplicadores BPFO, BPFI e BSF (em ordens de fr) para o rolamento."""
     if not modelo_rolamento:
         return MULTIPLICADORES_ROLAMENTOS["PADRAO"], "Padrão Genérico"
     codigo_base = modelo_rolamento.upper().split("-")[0].strip()
@@ -343,10 +383,12 @@ def obter_multiplicadores_rolamento(modelo_rolamento):
 
 def enviar_para_planilha(
     data_hora,
+    os_formatada,
     tipo,
     subtipo,
     trecho,
     lado_coleta,
+    rol_tag,
     rolamento_usado,
     rpm_faixa,
     nome_arquivo,
@@ -356,13 +398,14 @@ def enviar_para_planilha(
         return
     payload = {
         "data_hora": data_hora,
+        "os": os_formatada,
         "trecho": trecho,
         "arquivo": nome_arquivo,
         "status": status_geral,
         "obs": (
-            f"Ativo: {tipo} ({subtipo}) | Lado: {lado_coleta} | Rolamento:"
-            f" {rolamento_usado} | {rpm_faixa} | Welch Mediana | Horário"
-            " Manaus (AMT)"
+            f"OS: {os_formatada} | Ativo: {tipo} ({subtipo}) | Mancal:"
+            f" {lado_coleta} ({rol_tag}) | Rolamento: {rolamento_usado} |"
+            f" {rpm_faixa} | Welch Mediana | Horário Manaus (AMT)"
         ),
     }
     try:
@@ -417,7 +460,6 @@ def calcular_espectro_welch_mediana(envelope, sr):
 def analisar_espectro_envoltoria(
     fft_freqs, fft_mag, rpm_min, rpm_max, multiplicadores
 ):
-    """Modula BPFO, BPFI e BSF a partir da rotação (RPM/60) e dos multiplicadores do rolamento."""
     fr_min = rpm_min / 60.0
     fr_max = rpm_max / 60.0
     resultados = {}
@@ -555,8 +597,10 @@ def aplicar_marca_vinci_graficos(fig, logo_img, data_assinatura):
 
 def gerar_pagina_laudo(
     trecho,
+    os_formatada,
     perfil,
     lado_coleta,
+    rol_tag,
     rolamento_analisado,
     nome_arquivo,
     data_assinatura,
@@ -683,9 +727,12 @@ def gerar_pagina_laudo(
         equip_label = f"{tipo} — {subtipo} ({trecho_bhs})"
 
     col_esq = [
-        ("Tag / Trecho:", trecho),
+        ("Tag / OS:", f"{trecho}   (OS: {os_formatada})"),
         ("Equipamento:", equip_label),
-        ("Mancal / Rolamento:", f"{lado_coleta} — {rolamento_analisado}"),
+        (
+            "Mancal / Rolamento:",
+            f"{lado_coleta} ({rol_tag}) — {rolamento_analisado}",
+        ),
         (
             "Aceita Lubrificação:",
             "Sim" if aceita_lub else "Não (Rolamento Blindado)",
@@ -747,8 +794,8 @@ def gerar_pagina_laudo(
     info_extra = f"Arquivo analisado: {nome_arquivo}"
     if rol_la and rol_lna:
         info_extra = (
-            f"Cadastro do Ativo: LA (Acoplado) = {rol_la}  |  LNA (Não"
-            f" Acoplado) = {rol_lna}   •   Arquivo: {nome_arquivo}"
+            f"Cadastro do Ativo: LA (ROL2) = {rol_la}  |  LNA (ROL1) ="
+            f" {rol_lna}   •   Arquivo: {nome_arquivo}"
         )
 
     ax.text(
@@ -1018,8 +1065,8 @@ def gerar_pagina_laudo(
             " acompanhamento preditivo periódico."
         )
     acoes.append(
-        "• RASTREABILIDADE: Manter o registro desta inspeção na planilha de"
-        " controle operacional da unidade para acompanhamento de tendência."
+        "• RASTREABILIDADE: Manter o registro desta inspeção (OS"
+        f" {os_formatada}) na planilha de controle operacional da unidade."
     )
 
     y_acao = 0.183
@@ -1056,7 +1103,7 @@ def gerar_pagina_laudo(
 
 
 def processar_automatico(
-    caminho_audio, trecho, perfil, lado_coleta, logo_img
+    caminho_audio, trecho, os_formatada, perfil, lado_coleta, rol_tag, logo_img
 ):
     nome_arquivo = os.path.basename(caminho_audio)
     agora_manaus = obter_agora_manaus()
@@ -1092,16 +1139,16 @@ def processar_automatico(
         fft_freqs, fft_mag, rpm_min, rpm_max, multiplicadores
     )
 
-    # Limite superior dinâmico no eixo X para sempre exibir 1x e 2x de BPFI
     xlim_max = max(350.0, analise_pistas["BPFI"]["f_high"] * 2.15)
 
     # --- PÁGINA 1: GRÁFICOS ---
     fig_graficos = plt.figure(figsize=(12, 11.5))
     plt.suptitle(
         f"ANÁLISE ISOLADA DE ROLAMENTO ({tipo.upper()} - {subtipo.upper()}) |"
-        f" TRECHO: {trecho}\nMancal: {lado_coleta} ({rolamento_label}) |"
-        f" Rotação: {rpm_faixa_str} | Arquivo: {nome_arquivo}",
-        fontsize=11.5,
+        f" TAG: {trecho} | OS: {os_formatada}\nMancal: {lado_coleta} ({rol_tag}"
+        f" - {rolamento_label}) | Rotação: {rpm_faixa_str} | Arquivo:"
+        f" {nome_arquivo}",
+        fontsize=11.0,
         fontweight="bold",
         color="#0a1f3d",
         y=0.945,
@@ -1254,8 +1301,10 @@ def processar_automatico(
     # --- PÁGINA 2: LAUDO TÉCNICO CENTRALIZADO ---
     fig_laudo = gerar_pagina_laudo(
         trecho=trecho,
+        os_formatada=os_formatada,
         perfil=perfil,
         lado_coleta=lado_coleta,
+        rol_tag=rol_tag,
         rolamento_analisado=rolamento_label,
         nome_arquivo=nome_arquivo,
         data_assinatura=data_assinatura,
@@ -1270,8 +1319,9 @@ def processar_automatico(
     )
 
     # --- UNIFICAR EM UM ÚNICO PDF (2 PÁGINAS) ---
+    os_limpa = os_formatada.replace(".", "")
     caminho_pdf_unificado = (
-        f"VINCI_{trecho}_{lado_coleta}_{tipo.replace(' ', '_')}_Relatorio.pdf"
+        f"VINCI_{trecho}_OS{os_limpa}_{lado_coleta}_{rol_tag}_Relatorio.pdf"
     )
     with PdfPages(caminho_pdf_unificado) as pdf:
         pdf.savefig(fig_graficos, bbox_inches="tight")
@@ -1282,10 +1332,12 @@ def processar_automatico(
 
     enviar_para_planilha(
         data_assinatura,
+        os_formatada,
         tipo,
         subtipo,
         trecho,
         lado_coleta,
+        rol_tag,
         rolamento_label,
         rpm_faixa_str,
         nome_arquivo,
@@ -1320,7 +1372,7 @@ with col_header:
         <div class="aero-banner" style="margin-bottom:0;">
             <div class="aero-tag">✈️ MANAUS • OPERAÇÃO AEROPORTUÁRIA • MANUTENÇÃO PREDITIVA</div>
             <div class="aero-title">Análise Acústica de Rolamentos</div>
-            <div class="aero-sub">BPFO/BPFI/BSF modulados por rolamento e RPM, Welch (Mediana) e laudo técnico.</div>
+            <div class="aero-sub">Intertravamento de Tag/Áudio (ROL1/ROL2), OS automática e laudo técnico.</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1328,34 +1380,92 @@ with col_header:
 
 st.write("")
 
-# --- 1. CÓDIGO DO TRECHO / TAG (TRAVADO EM MAIÚSCULAS) ---
-trecho_input = st.text_input(
-    "📍 Código do Trecho / Tag (Ex: MAOMBOM061 ou MAOESLP054):",
-    value="",
-    max_chars=12,
-    placeholder="EX: MAOMBOM061",
-)
-trecho_selecionado = trecho_input.upper().strip()
-
-# --- 2. LADO DA COLETA E TIPO DE ATIVO ---
-col_lado, col_tipo = st.columns(2)
-with col_lado:
-    lado_opcao = st.radio(
-        "🔧 Lado da Coleta (Mancal):",
-        options=["LA (Lado Acoplado)", "LNA (Lado Não Acoplado)"],
+# --- 1. ENTRADAS DO TÉCNICO: TAG E NÚMERO DA OS ---
+col_tag, col_os = st.columns([1.4, 1])
+with col_tag:
+    trecho_input = st.text_input(
+        "📍 Código da Tag (Ex: MAOMBOM061 ou MAOESLP054):",
+        value="",
+        max_chars=12,
+        placeholder="EX: MAOMBOM061",
     )
-    lado_coleta = "LA" if lado_opcao.startswith("LA") else "LNA"
+    trecho_selecionado = trecho_input.upper().strip()
 
-with col_tipo:
+with col_os:
+    os_input = st.text_input(
+        "📋 Número da OS (6 dígitos, sem ponto):",
+        value="",
+        max_chars=7,
+        placeholder="EX: 123456",
+    )
+    os_formatada, os_valida = formatar_os(os_input)
+    if os_input:
+        if os_valida:
+            st.caption(f"✅ OS formatada: **{os_formatada}**")
+        else:
+            st.caption("⚠️ Digite exatamente 6 números (ex.: 123456).")
+
+# Fallback de tipo apenas se a tag não estiver no cadastro
+tipo_ativo_manual = "Bomba"
+if trecho_selecionado and trecho_selecionado not in CADASTRO_ATIVOS:
     tipo_ativo_manual = st.radio(
-        "⚙️ Tipo (se tag não cadastrada):",
+        "⚙️ Tag não cadastrada — selecione o tipo de equipamento:",
         options=["Bomba", "Motorredutor"],
+        horizontal=True,
     )
 
 perfil_ativo = obter_perfil_ativo(trecho_selecionado, tipo_ativo_manual)
 tipo_ativo = perfil_ativo["tipo"]
 
-if trecho_selecionado:
+# --- 2. UPLOAD DE ÁUDIO ---
+uploaded_file = st.file_uploader(
+    "🎙️ Selecione o áudio do estetoscópio (.mp3, .wav ou .mpeg)",
+    type=["mp3", "wav", "mpeg"],
+)
+
+# --- 3. INTERTRAVAMENTO AUTOMÁTICO (TAG + ROL1/ROL2) ---
+tag_audio, lado_coleta, rol_tag = (None, None, None)
+intertravamento_ok = False
+erros_intertravamento = []
+
+if uploaded_file is not None:
+    tag_audio, lado_coleta, rol_tag = extrair_metadados_audio(
+        uploaded_file.name
+    )
+
+    if trecho_selecionado:
+        # Verifica se a tag do áudio confere com a tag digitada
+        if tag_audio is None:
+            if trecho_selecionado not in uploaded_file.name.upper():
+                erros_intertravamento.append(
+                    "Não foi possível identificar a tag"
+                    f" **`{trecho_selecionado}`** no nome do áudio"
+                    f" (`{uploaded_file.name}`). Ajuste a tag digitada ou"
+                    " renomeie o arquivo de áudio."
+                )
+        elif tag_audio != trecho_selecionado:
+            erros_intertravamento.append(
+                f"Divergência de Tag! Você digitou **`{trecho_selecionado}`**,"
+                f" mas o áudio pertence à tag **`{tag_audio}`**. Ajeite a tag"
+                " digitada ou selecione o áudio correto."
+            )
+
+    # Verifica identificação automática de ROL1 (LNA) ou ROL2 (LA)
+    if lado_coleta is None:
+        erros_intertravamento.append(
+            f"O nome do áudio (`{uploaded_file.name}`) não informa **ROL1**"
+            " (LNA - Não Acoplado) ou **ROL2** (LA - Acoplado). Renomeie o"
+            " arquivo incluindo ROL1 ou ROL2."
+        )
+
+    if erros_intertravamento:
+        for msg in erros_intertravamento:
+            st.error(f"🚫 **Intertravamento:** {msg}")
+    elif trecho_selecionado:
+        intertravamento_ok = True
+
+# --- PAINEL DE PRÉ-VISUALIZAÇÃO DO ATIVO ---
+if trecho_selecionado and not erros_intertravamento:
     lub_texto = (
         "Aceita lubrificação"
         if perfil_ativo["aceita_lubrificacao"]
@@ -1366,41 +1476,50 @@ if trecho_selecionado:
         if perfil_ativo["cadastrado"]
         else "Tag não cadastrada (usando faixa padrão)"
     )
-    rol_selecionado = (
-        perfil_ativo["rolamento_la"]
-        if lado_coleta == "LA"
-        else perfil_ativo["rolamento_lna"]
-    )
-    mults_preview, rol_label_preview = obter_multiplicadores_rolamento(
-        rol_selecionado
-    )
-    fr_min = perfil_ativo["rpm_min"] / 60.0
-    fr_max = perfil_ativo["rpm_max"] / 60.0
-
     detalhe_bhs = (
         f" • **Trecho BHS:** `{perfil_ativo['trecho_bhs']}`"
         if perfil_ativo["trecho_bhs"]
         else ""
     )
-    st.info(
-        f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs}\n\n"
-        f"**Mancal Selecionado:** `{lado_coleta}` • **Rolamento:**"
-        f" `{rol_label_preview}` • **Lubrificação:** {lub_texto}\n\n"
-        f"**Rotação:** {perfil_ativo['rpm_min']} a {perfil_ativo['rpm_max']}"
-        " RPM | **Janelas Calculadas:** "
-        f"BPFO `{mults_preview['BPFO']*fr_min:.1f}–{mults_preview['BPFO']*fr_max:.1f} Hz` • "
-        f"BPFI `{mults_preview['BPFI']*fr_min:.1f}–{mults_preview['BPFI']*fr_max:.1f} Hz` • "
-        f"BSF `{mults_preview['BSF']*fr_min:.1f}–{mults_preview['BSF']*fr_max:.1f} Hz`\n\n"
-        f"*{origem_tag}*"
-    )
 
-# --- 3. UPLOAD DE ÁUDIO ---
-uploaded_file = st.file_uploader(
-    "🎙️ Selecione o áudio do estetoscópio (.mp3, .wav ou .mpeg)",
-    type=["mp3", "wav", "mpeg"],
-)
+    if lado_coleta is not None:
+        rol_selecionado = (
+            perfil_ativo["rolamento_la"]
+            if lado_coleta == "LA"
+            else perfil_ativo["rolamento_lna"]
+        )
+        mults_preview, rol_label_preview = obter_multiplicadores_rolamento(
+            rol_selecionado
+        )
+        fr_min = perfil_ativo["rpm_min"] / 60.0
+        fr_max = perfil_ativo["rpm_max"] / 60.0
+        lado_extenso = (
+            "LA — Lado Acoplado (ROL2)"
+            if lado_coleta == "LA"
+            else "LNA — Lado Não Acoplado (ROL1)"
+        )
 
-# --- 4. CONTROLE DE ESTADO E BOTÕES (SEMPRE VISÍVEIS) ---
+        st.info(
+            f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs}\n\n"
+            f"**Mancal Detectado:** `{lado_extenso}` • **Rolamento:**"
+            f" `{rol_label_preview}` • **Lubrificação:** {lub_texto}\n\n"
+            f"**Rotação:** {perfil_ativo['rpm_min']} a"
+            f" {perfil_ativo['rpm_max']} RPM | **Janelas:** "
+            f"BPFO `{mults_preview['BPFO']*fr_min:.1f}–{mults_preview['BPFO']*fr_max:.1f} Hz` • "
+            f"BPFI `{mults_preview['BPFI']*fr_min:.1f}–{mults_preview['BPFI']*fr_max:.1f} Hz` • "
+            f"BSF `{mults_preview['BSF']*fr_min:.1f}–{mults_preview['BSF']*fr_max:.1f} Hz`\n\n"
+            f"*{origem_tag}*"
+        )
+    else:
+        st.info(
+            f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs} •"
+            f" **Rotação:** {perfil_ativo['rpm_min']} a"
+            f" {perfil_ativo['rpm_max']} RPM • **Lubrificação:** {lub_texto}\n\n"
+            "*Envie o áudio com ROL1 (LNA) ou ROL2 (LA) no nome para detecção"
+            " automática do mancal.*"
+        )
+
+# --- 4. CONTROLE DE ESTADO E BOTÕES ---
 if "pdf_bytes" not in st.session_state:
     st.session_state["pdf_bytes"] = None
     st.session_state["pdf_nome"] = None
@@ -1409,11 +1528,20 @@ if "pdf_bytes" not in st.session_state:
 if st.button("🚀 Gerar Relatório Técnico"):
     if not trecho_selecionado:
         st.error(
-            "⚠️ Preencha o código do trecho / tag antes de gerar o relatório."
+            "⚠️ Preencha o código da Tag antes de gerar o relatório."
+        )
+    elif not os_valida:
+        st.error(
+            "⚠️ Preencha o número da OS com exatamente 6 dígitos (ex.: 123456)."
         )
     elif uploaded_file is None:
         st.error(
             "⚠️ Selecione um arquivo de áudio (.mp3, .wav ou .mpeg) primeiro."
+        )
+    elif not intertravamento_ok:
+        st.error(
+            "🚫 Relatório bloqueado pelo intertravamento. Corrija a Tag ou o"
+            " nome do arquivo de áudio conforme o aviso acima."
         )
     else:
         caminho_temp = uploaded_file.name
@@ -1421,15 +1549,16 @@ if st.button("🚀 Gerar Relatório Técnico"):
             f.write(uploaded_file.getbuffer())
 
         with st.spinner(
-            f"Analisando {trecho_selecionado} ({lado_coleta}) com"
-            f" Welch/Mediana ({perfil_ativo['rpm_min']} a"
-            f" {perfil_ativo['rpm_max']} RPM)..."
+            f"Analisando {trecho_selecionado} — OS {os_formatada}"
+            f" ({lado_coleta}/{rol_tag}) com Welch/Mediana..."
         ):
             pdf_gerado, status, emissao_str, rol_usado = processar_automatico(
                 caminho_temp,
                 trecho_selecionado,
+                os_formatada,
                 perfil_ativo,
                 lado_coleta,
+                rol_tag,
                 logo_vinci,
             )
 
@@ -1437,10 +1566,10 @@ if st.button("🚀 Gerar Relatório Técnico"):
             st.session_state["pdf_bytes"] = file.read()
         st.session_state["pdf_nome"] = pdf_gerado
         st.session_state["ultimo_resumo"] = (
-            f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}) | **Tag:**"
-            f" `{trecho_selecionado}` | **Mancal:** `{lado_coleta}`"
-            f" (`{rol_usado}`)\n\n"
-            f"**Rotação:** {perfil_ativo['rpm_min']} a"
+            f"**OS:** `{os_formatada}` | **Tag:** `{trecho_selecionado}` |"
+            f" **Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']})\n\n"
+            f"**Mancal:** `{lado_coleta} ({rol_tag})` — `{rol_usado}` |"
+            f" **Rotação:** {perfil_ativo['rpm_min']} a"
             f" {perfil_ativo['rpm_max']} RPM | **Emissão:** {emissao_str}\n\n"
             f"**Diagnóstico:** {status}"
         )

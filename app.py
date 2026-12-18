@@ -26,6 +26,13 @@ LOGO_VINCI_PATH = "vinci_logo.png"
 # Fuso horário oficial de Manaus (UTC-4)
 TZ_MANAUS = ZoneInfo("America/Manaus")
 
+# Parâmetros da análise paralela de velocidade variável (BAGS)
+BAGS_RPM_MIN_VALIDO = 800
+BAGS_RPM_MAX_VALIDO = 3600
+BAGS_TOLERANCIA_RPM = 50
+BAGS_FALLBACK_RPM_MIN = 2500
+BAGS_FALLBACK_RPM_MAX = 3000
+
 st.set_page_config(
     page_title="VINCI | Inspeção Preditiva Aeroportuária",
     page_icon="✈️",
@@ -103,7 +110,7 @@ MULTIPLICADORES_ROLAMENTOS = {
 
 # --- 1. CADASTRO DE BOMBAS ---
 CADASTRO_BOMBAS = {
-    # Bombas de Água Gelada Secundária (BAGS): 6314-C3 | 2900 a 3100 RPM
+    # Bombas de Água Gelada Secundária (BAGS): 6314-C3 | Velocidade variável (inversor)
     **{
         tag: {
             "tipo": "Bomba",
@@ -111,9 +118,10 @@ CADASTRO_BOMBAS = {
             "trecho_bhs": None,
             "rolamento_la": "6314-C3",
             "rolamento_lna": "6314-C3",
-            "rpm_min": 2900,
-            "rpm_max": 3100,
-            "rpm_nominal": 3000,
+            "rpm_min": BAGS_FALLBACK_RPM_MIN,
+            "rpm_max": BAGS_FALLBACK_RPM_MAX,
+            "rpm_nominal": 2750,
+            "velocidade_variavel": True,
             "aceita_lubrificacao": True,
             "lowcut": 2500,
             "highcut": 8000,
@@ -139,6 +147,7 @@ CADASTRO_BOMBAS = {
             "rpm_min": 1650,
             "rpm_max": 1750,
             "rpm_nominal": 1700,
+            "velocidade_variavel": False,
             "aceita_lubrificacao": False,
             "lowcut": 2500,
             "highcut": 8000,
@@ -166,6 +175,7 @@ CADASTRO_BOMBAS = {
             "rpm_min": 1500,
             "rpm_max": 1650,
             "rpm_nominal": 1575,
+            "velocidade_variavel": False,
             "aceita_lubrificacao": True,
             "lowcut": 2500,
             "highcut": 8000,
@@ -259,6 +269,7 @@ CADASTRO_MOTORREDUTORES = {
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
+        "velocidade_variavel": False,
         "aceita_lubrificacao": False,
         "lowcut": 3000,
         "highcut": 9500,
@@ -278,6 +289,7 @@ CONFIG_PADRAO_OUTROS = {
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
+        "velocidade_variavel": False,
         "aceita_lubrificacao": True,
         "lowcut": 2500,
         "highcut": 8000,
@@ -291,6 +303,7 @@ CONFIG_PADRAO_OUTROS = {
         "rpm_min": 1500,
         "rpm_max": 1750,
         "rpm_nominal": 1750,
+        "velocidade_variavel": False,
         "aceita_lubrificacao": False,
         "lowcut": 3000,
         "highcut": 9500,
@@ -320,19 +333,22 @@ def carregar_logo_vinci():
 
 
 def extrair_metadados_audio(nome_arquivo):
-    """Extrai TAG e ROL1/ROL2 do nome do arquivo de áudio.
+    """Extrai TAG, ROL1/ROL2 e velocidade (RPM) do nome do arquivo de áudio.
 
+    Reconhecimento totalmente independente de maiúsculas/minúsculas.
     ROL1 -> LNA (Lado Não Acoplado)
     ROL2 -> LA (Lado Acoplado)
+    Velocidade válida (BAGS): inteiro entre 800 e 3600 RPM (ex: maombom060_rol1_2500).
     """
-    nome_upper = nome_arquivo.upper()
+    stem = os.path.splitext(nome_arquivo)[0]
+    nome_upper = stem.upper()
 
     match_tag = re.search(r"(MAO[A-Z]{3,5}\d{3})", nome_upper)
     tag_audio = match_tag.group(1) if match_tag else None
 
-    match_rol = re.search(r"ROL[\s_-]*([12])\b", nome_upper)
+    match_rol = re.search(r"ROL[\s_-]*([12])(?![0-9A-Z])", nome_upper)
     if not match_rol:
-        match_rol = re.search(r"ROL([12])", nome_upper)
+        match_rol = re.search(r"ROL[\s_-]*([12])", nome_upper)
 
     if match_rol:
         num_rol = match_rol.group(1)
@@ -346,7 +362,63 @@ def extrair_metadados_audio(nome_arquivo):
         lado_coleta = None
         rol_tag = None
 
-    return tag_audio, lado_coleta, rol_tag
+    # --- Extração da velocidade (RPM) para análise paralela de BAGS ---
+    rpm_audio = None
+    rpm_status = "ausente"  # 'ok', 'ausente', 'invalido'
+    rpm_token_bruto = None
+
+    def limpar_datas(texto):
+        texto = re.sub(r"(?<!\d)20\d{2}[-_./]\d{2}[-_./]\d{2}(?!\d)", " ", texto)
+        texto = re.sub(r"(?<!\d)\d{2}[-_./]\d{2}[-_./]20\d{2}(?!\d)", " ", texto)
+        texto = re.sub(r"(?<!\d)20\d{6}(?!\d)", " ", texto)
+        return texto
+
+    # 1) Prioriza token imediatamente após ROL1/ROL2 (ex.: maombom060_rol1_2500)
+    if match_rol:
+        resto = nome_upper[match_rol.end() :]
+        m_pos = re.match(r"^[\s_-]+([^\s_-]+)", resto)
+        if m_pos:
+            token = m_pos.group(1)
+            resto_limpo = resto.lstrip(" _-")
+            e_data_pura = re.match(
+                r"^(?:20\d{2}[-_.]\d{2}[-_.]\d{2}|\d{2}[-_.]\d{2}[-_.]20\d{2}|20\d{6})$",
+                resto_limpo,
+            )
+            if not e_data_pura:
+                rpm_token_bruto = token
+                m_val = re.fullmatch(r"(\d{3,4})(?:RPM)?", token)
+                if m_val:
+                    val = int(m_val.group(1))
+                    if BAGS_RPM_MIN_VALIDO <= val <= BAGS_RPM_MAX_VALIDO:
+                        rpm_audio = val
+                        rpm_status = "ok"
+                    else:
+                        rpm_status = "invalido"
+                else:
+                    rpm_status = "invalido"
+
+    # 2) Busca complementar caso a velocidade apareça antes de ROL1/ROL2
+    if rpm_audio is None and rpm_status == "ausente":
+        limpo = limpar_datas(nome_upper)
+        if tag_audio:
+            limpo = limpo.replace(tag_audio, " ")
+        if match_rol:
+            limpo = re.sub(r"ROL[\s_-]*[12]", " ", limpo)
+        tokens = [t for t in re.split(r"[\s_-]+", limpo) if t]
+        for token in tokens:
+            m_val = re.fullmatch(r"(\d{3,4})(?:RPM)?", token)
+            if m_val:
+                val = int(m_val.group(1))
+                if BAGS_RPM_MIN_VALIDO <= val <= BAGS_RPM_MAX_VALIDO:
+                    rpm_audio = val
+                    rpm_status = "ok"
+                    rpm_token_bruto = token
+                    break
+            elif re.search(r"\d", token):
+                rpm_status = "invalido"
+                rpm_token_bruto = token
+
+    return tag_audio, lado_coleta, rol_tag, rpm_audio, rpm_status, rpm_token_bruto
 
 
 def formatar_os(os_texto):
@@ -370,6 +442,79 @@ def obter_perfil_ativo(trecho, tipo_selecionado):
     perfil["tipo"] = tipo_selecionado
     perfil["cadastrado"] = False
     return perfil
+
+
+def aplicar_analise_paralela_bags(
+    perfil, rpm_audio, rpm_status, rpm_token_bruto, audio_enviado
+):
+    """Ajusta o perfil dinamicamente para BAGS (velocidade variável).
+
+    Demais bombas (BAGP, BAC) e motorredutores (BHS) permanecem inalterados.
+    """
+    perfil_ajustado = dict(perfil)
+    perfil_ajustado["modo_contingencia_rpm"] = False
+    perfil_ajustado["rpm_detectada_audio"] = None
+    perfil_ajustado["aviso_rpm"] = None
+    perfil_ajustado["rpm_faixa_str"] = (
+        f"{perfil_ajustado['rpm_min']} a {perfil_ajustado['rpm_max']} RPM"
+    )
+    perfil_ajustado["rpm_tag_planilha"] = ""
+
+    if not perfil_ajustado.get("velocidade_variavel", False):
+        return perfil_ajustado
+
+    if not audio_enviado:
+        perfil_ajustado["rpm_faixa_str"] = (
+            "Variável (padrão de contingência:"
+            f" {BAGS_FALLBACK_RPM_MIN} a {BAGS_FALLBACK_RPM_MAX} RPM)"
+        )
+        return perfil_ajustado
+
+    if rpm_audio is not None and rpm_status == "ok":
+        rpm_min = max(100, rpm_audio - BAGS_TOLERANCIA_RPM)
+        rpm_max = rpm_audio + BAGS_TOLERANCIA_RPM
+        # Ajusta o passa-baixa da envoltória para garantir cobertura até 2x BPFI
+        lp_dinamico = int(
+            np.ceil((rpm_max / 60.0) * 4.94 * 2.4 / 50.0) * 50
+        )
+        perfil_ajustado["rpm_min"] = rpm_min
+        perfil_ajustado["rpm_max"] = rpm_max
+        perfil_ajustado["rpm_nominal"] = rpm_audio
+        perfil_ajustado["lp_env"] = max(500, min(800, lp_dinamico))
+        perfil_ajustado["rpm_detectada_audio"] = rpm_audio
+        perfil_ajustado["modo_contingencia_rpm"] = False
+        perfil_ajustado["rpm_faixa_str"] = (
+            f"{rpm_min} a {rpm_max} RPM ({rpm_audio} ±{BAGS_TOLERANCIA_RPM})"
+        )
+        perfil_ajustado["rpm_tag_planilha"] = f" [{rpm_audio} RPM]"
+    else:
+        perfil_ajustado["rpm_min"] = BAGS_FALLBACK_RPM_MIN
+        perfil_ajustado["rpm_max"] = BAGS_FALLBACK_RPM_MAX
+        perfil_ajustado["rpm_nominal"] = 2750
+        perfil_ajustado["lp_env"] = 650
+        perfil_ajustado["modo_contingencia_rpm"] = True
+        perfil_ajustado["rpm_faixa_str"] = (
+            f"{BAGS_FALLBACK_RPM_MIN} a {BAGS_FALLBACK_RPM_MAX} RPM"
+            " (Contingência)"
+        )
+        perfil_ajustado["rpm_tag_planilha"] = (
+            f" [{BAGS_FALLBACK_RPM_MIN}-{BAGS_FALLBACK_RPM_MAX} RPM Contingência]"
+        )
+        if rpm_status == "invalido" and rpm_token_bruto:
+            perfil_ajustado["aviso_rpm"] = (
+                f"Velocidade inválida, incompleta ou corrompida na nomenclatura"
+                f" do áudio (`{rpm_token_bruto}`). Aplicada faixa de"
+                f" contingência de {BAGS_FALLBACK_RPM_MIN} a"
+                f" {BAGS_FALLBACK_RPM_MAX} RPM para referência comparativa."
+            )
+        else:
+            perfil_ajustado["aviso_rpm"] = (
+                "Velocidade não informada na nomenclatura do áudio de BAGS."
+                f" Aplicada faixa de contingência de {BAGS_FALLBACK_RPM_MIN} a"
+                f" {BAGS_FALLBACK_RPM_MAX} RPM para referência comparativa."
+            )
+
+    return perfil_ajustado
 
 
 def obter_multiplicadores_rolamento(modelo_rolamento):
@@ -432,7 +577,11 @@ def enviar_para_planilha(
                 dados_resp = resp.json()
                 if dados_resp.get("status") == "sucesso":
                     return True, dados_resp.get("pdf_url", ""), ""
-                return False, "", dados_resp.get("mensagem", "Erro no Apps Script.")
+                return (
+                    False,
+                    "",
+                    dados_resp.get("mensagem", "Erro no Apps Script."),
+                )
             except Exception:
                 return True, "", ""
         return False, "", f"HTTP {resp.status_code}"
@@ -662,7 +811,7 @@ def aplicar_cabecalho_graficos(
         f"Mancal: {lado_coleta} ({rol_tag} - {rolamento_label})  |  Rotação:"
         f" {rpm_faixa_str}",
         color="#334155",
-        fontsize=8.0,
+        fontsize=7.9,
         va="top",
         ha="left",
         family=fonte,
@@ -726,6 +875,7 @@ def gerar_pagina_laudo(
     trecho_bhs = perfil.get("trecho_bhs")
     rol_la = perfil.get("rolamento_la")
     rol_lna = perfil.get("rolamento_lna")
+    modo_contingencia_rpm = perfil.get("modo_contingencia_rpm", False)
 
     fonte = "DejaVu Sans"
     cor_navy = "#0a1f3d"
@@ -852,39 +1002,39 @@ def gerar_pagina_laudo(
             y_pos,
             lbl_e,
             color=cor_subtexto,
-            fontsize=8.1,
+            fontsize=8.0,
             fontweight="bold",
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.255,
+            0.250,
             y_pos,
             val_e,
             color=cor_texto,
-            fontsize=8.1,
+            fontsize=8.0,
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.57,
+            0.555,
             y_pos,
             lbl_d,
             color=cor_subtexto,
-            fontsize=8.1,
+            fontsize=8.0,
             fontweight="bold",
             va="center",
             ha="left",
             family=fonte,
         )
         ax.text(
-            0.735,
+            0.705,
             y_pos,
             val_d,
             color=cor_texto,
-            fontsize=8.1,
+            fontsize=7.6 if len(val_d) > 24 else 8.0,
             va="center",
             ha="left",
             family=fonte,
@@ -903,7 +1053,7 @@ def gerar_pagina_laudo(
         0.725,
         info_extra,
         color=cor_subtexto,
-        fontsize=7.4,
+        fontsize=7.3,
         style="italic",
         va="center",
         ha="left",
@@ -1119,7 +1269,7 @@ def gerar_pagina_laudo(
     # --- 6. SEÇÃO 4: DIRETRIZES E EXIGÊNCIAS DE CAMPO ---
     ax.text(
         0.06,
-        0.212,
+        0.214,
         "4. DIRETRIZES E EXIGÊNCIAS TÉCNICAS DE MANUTENÇÃO",
         color=cor_navy,
         fontsize=9.5,
@@ -1130,9 +1280,9 @@ def gerar_pagina_laudo(
     )
     ax.add_patch(
         FancyBboxPatch(
-            (0.06, 0.082),
+            (0.06, 0.072),
             0.88,
-            0.115,
+            0.128,
             boxstyle="round,pad=0.008,rounding_size=0.01",
             facecolor=cor_fundo_card,
             edgecolor=cor_borda,
@@ -1141,6 +1291,13 @@ def gerar_pagina_laudo(
     )
 
     acoes = []
+    if modo_contingencia_rpm:
+        acoes.append(
+            "• ROTAÇÃO DE CONTINGÊNCIA (BAGS): Velocidade ausente ou inválida"
+            " no nome do áudio; aplicada faixa de referência"
+            f" {BAGS_FALLBACK_RPM_MIN}–{BAGS_FALLBACK_RPM_MAX} RPM. Para maior"
+            " precisão, incluir a RPM no nome do arquivo."
+        )
     if baixa_lubrificacao and aceita_lub:
         acoes.append(
             "• LUBRIFICAÇÃO OBRIGATÓRIA: Executar a lubrificação do rolamento"
@@ -1155,9 +1312,9 @@ def gerar_pagina_laudo(
         )
     if pistas_com_alerta or baixa_lubrificacao:
         acoes.append(
-            "• NOVA AUSCULTAÇÃO EXIGIDA: O técnico deve repetir a coleta com o"
-            " sensor firmemente apoiado no mancal (mín. 10 segundos) para"
-            " confirmar se há falha real ou pico de fonte externa."
+            "• NOVA AUSCULTAÇÃO EXIGIDA: Repetir a coleta com o sensor"
+            " firmemente apoiado no mancal (mín. 10 segundos) para confirmar"
+            " se há falha real ou pico de fonte externa."
         )
     else:
         acoes.append(
@@ -1169,27 +1326,30 @@ def gerar_pagina_laudo(
         f" {os_formatada}) na planilha de controle operacional da unidade."
     )
 
-    y_acao = 0.183
+    fonte_acao = 7.5 if len(acoes) >= 4 else 8.0
+    passo_linha = 0.0125 if len(acoes) >= 4 else 0.014
+    y_acao = 0.191
     for acao in acoes:
-        wrapped = textwrap.fill(acao, width=96)
+        wrapped = textwrap.fill(acao, width=102 if len(acoes) >= 4 else 96)
+        n_linhas = wrapped.count("\n") + 1
         ax.text(
             0.08,
             y_acao,
             wrapped,
             color=cor_texto,
-            fontsize=8.0,
+            fontsize=fonte_acao,
             va="top",
             ha="left",
             family=fonte,
-            linespacing=1.35,
+            linespacing=1.28,
         )
-        y_acao -= 0.036
+        y_acao -= (n_linhas * passo_linha) + 0.007
 
     # --- 7. RODAPÉ CENTRALIZADO ---
-    ax.plot([0.06, 0.94], [0.055, 0.055], color=cor_borda, linewidth=0.8)
+    ax.plot([0.06, 0.94], [0.052, 0.052], color=cor_borda, linewidth=0.8)
     ax.text(
         0.50,
-        0.035,
+        0.032,
         "Documento gerado automaticamente • Sistema de Manutenção Preditiva"
         " VINCI Airports — Manaus (MAO)",
         color=cor_subtexto,
@@ -1214,7 +1374,8 @@ def processar_automatico(
     trecho_bhs = perfil.get("trecho_bhs")
     rpm_min = perfil["rpm_min"]
     rpm_max = perfil["rpm_max"]
-    rpm_faixa_str = f"{rpm_min} a {rpm_max} RPM"
+    rpm_faixa_str = perfil.get("rpm_faixa_str", f"{rpm_min} a {rpm_max} RPM")
+    rpm_tag_planilha = perfil.get("rpm_tag_planilha", "")
     aceita_lub = perfil["aceita_lubrificacao"]
 
     modelo_rol = (
@@ -1354,7 +1515,7 @@ def processar_automatico(
     ax3.set_title(
         f"3. Espectro de Envoltória — Welch/Mediana | Rolamento:"
         f" {rolamento_label} ({rpm_faixa_str})",
-        fontsize=9.5,
+        fontsize=9.2,
         fontweight="bold",
         color="#0a1f3d",
     )
@@ -1441,8 +1602,13 @@ def processar_automatico(
 
     # --- UNIFICAR EM UM ÚNICO PDF (2 PÁGINAS A4) ---
     os_limpa = os_formatada.replace(".", "")
+    sufixo_rpm = (
+        f"_{perfil['rpm_detectada_audio']}RPM"
+        if perfil.get("rpm_detectada_audio")
+        else ""
+    )
     caminho_pdf_unificado = (
-        f"VINCI_{trecho}_OS{os_limpa}_{lado_coleta}_{rol_tag}_Relatorio.pdf"
+        f"VINCI_{trecho}_OS{os_limpa}_{lado_coleta}_{rol_tag}{sufixo_rpm}_Relatorio.pdf"
     )
     with PdfPages(caminho_pdf_unificado) as pdf:
         pdf.savefig(fig_graficos)
@@ -1454,7 +1620,7 @@ def processar_automatico(
     equip_planilha = (
         f"{tipo} — {subtipo} ({trecho_bhs})"
         if trecho_bhs
-        else f"{tipo} — {subtipo}"
+        else f"{tipo} — {subtipo}{rpm_tag_planilha}"
     )
     mancal_planilha = f"{lado_coleta} ({rol_tag})"
 
@@ -1479,6 +1645,7 @@ def processar_automatico(
         status_geral,
         data_assinatura,
         rolamento_label,
+        rpm_faixa_str,
         salvou_ok,
         link_pdf_drive,
         erro_planilha,
@@ -1553,8 +1720,7 @@ if trecho_selecionado and trecho_selecionado not in CADASTRO_ATIVOS:
         horizontal=True,
     )
 
-perfil_ativo = obter_perfil_ativo(trecho_selecionado, tipo_ativo_manual)
-tipo_ativo = perfil_ativo["tipo"]
+perfil_base = obter_perfil_ativo(trecho_selecionado, tipo_ativo_manual)
 
 # --- 2. UPLOAD DE ÁUDIO ---
 uploaded_file = st.file_uploader(
@@ -1562,15 +1728,21 @@ uploaded_file = st.file_uploader(
     type=["mp3", "wav", "mpeg"],
 )
 
-# --- 3. INTERTRAVAMENTO AUTOMÁTICO (TAG + ROL1/ROL2) ---
+# --- 3. INTERTRAVAMENTO AUTOMÁTICO (TAG + ROL1/ROL2) E LEITURA DE RPM (BAGS) ---
 tag_audio, lado_coleta, rol_tag = (None, None, None)
+rpm_audio, rpm_status, rpm_token_bruto = (None, "ausente", None)
 intertravamento_ok = False
 erros_intertravamento = []
 
 if uploaded_file is not None:
-    tag_audio, lado_coleta, rol_tag = extrair_metadados_audio(
-        uploaded_file.name
-    )
+    (
+        tag_audio,
+        lado_coleta,
+        rol_tag,
+        rpm_audio,
+        rpm_status,
+        rpm_token_bruto,
+    ) = extrair_metadados_audio(uploaded_file.name)
 
     if trecho_selecionado:
         if tag_audio is None:
@@ -1603,6 +1775,24 @@ if uploaded_file is not None:
             st.error(f"🚫 {msg}")
     elif trecho_selecionado:
         intertravamento_ok = True
+
+# Aplica a análise paralela de velocidade variável exclusivamente para as BAGS
+perfil_ativo = aplicar_analise_paralela_bags(
+    perfil=perfil_base,
+    rpm_audio=rpm_audio,
+    rpm_status=rpm_status,
+    rpm_token_bruto=rpm_token_bruto,
+    audio_enviado=(uploaded_file is not None),
+)
+tipo_ativo = perfil_ativo["tipo"]
+
+# Aviso não bloqueante para BAGS em modo de contingência
+if (
+    trecho_selecionado
+    and not erros_intertravamento
+    and perfil_ativo.get("aviso_rpm")
+):
+    st.warning(f"⚠️ **Análise BAGS (Contingência):** {perfil_ativo['aviso_rpm']}")
 
 # --- PAINEL DE PRÉ-VISUALIZAÇÃO DO ATIVO ---
 if trecho_selecionado and not erros_intertravamento:
@@ -1643,20 +1833,26 @@ if trecho_selecionado and not erros_intertravamento:
             f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs}\n\n"
             f"**Mancal Detectado:** `{lado_extenso}` • **Rolamento:**"
             f" `{rol_label_preview}` • **Lubrificação:** {lub_texto}\n\n"
-            f"**Rotação:** {perfil_ativo['rpm_min']} a"
-            f" {perfil_ativo['rpm_max']} RPM | **Janelas:** "
+            f"**Rotação:** {perfil_ativo['rpm_faixa_str']} | **Janelas:** "
             f"BPFO `{mults_preview['BPFO']*fr_min:.1f}–{mults_preview['BPFO']*fr_max:.1f} Hz` • "
             f"BPFI `{mults_preview['BPFI']*fr_min:.1f}–{mults_preview['BPFI']*fr_max:.1f} Hz` • "
             f"BSF `{mults_preview['BSF']*fr_min:.1f}–{mults_preview['BSF']*fr_max:.1f} Hz`\n\n"
             f"*{origem_tag}*"
         )
     else:
+        dica_upload = (
+            "*Bomba de velocidade variável (BAGS): envie o áudio com `ROL1`/`ROL2`"
+            " e a velocidade no nome (ex.: `maombom060_rol1_2500`). Caso a"
+            " velocidade esteja ausente ou inválida, será aplicada a faixa de"
+            f" contingência {BAGS_FALLBACK_RPM_MIN}–{BAGS_FALLBACK_RPM_MAX} RPM.*"
+            if perfil_ativo.get("velocidade_variavel")
+            else "*Envie o áudio com ROL1 (LNA) ou ROL2 (LA) no nome para detecção"
+            " automática do mancal.*"
+        )
         st.info(
             f"**Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']}){detalhe_bhs} •"
-            f" **Rotação:** {perfil_ativo['rpm_min']} a"
-            f" {perfil_ativo['rpm_max']} RPM • **Lubrificação:** {lub_texto}\n\n"
-            "*Envie o áudio com ROL1 (LNA) ou ROL2 (LA) no nome para detecção"
-            " automática do mancal.*"
+            f" **Rotação:** {perfil_ativo['rpm_faixa_str']} •"
+            f" **Lubrificação:** {lub_texto}\n\n{dica_upload}"
         )
 
 # --- 4. CONTROLE DE ESTADO E BOTÕES ---
@@ -1703,6 +1899,7 @@ if st.button("🚀 Gerar Relatório Técnico"):
                 status,
                 emissao_str,
                 rol_usado,
+                rpm_usada_str,
                 salvou_ok,
                 link_pdf_drive,
                 erro_planilha,
@@ -1726,16 +1923,20 @@ if st.button("🚀 Gerar Relatório Técnico"):
             f"**OS:** `{os_formatada}` | **Tag:** `{trecho_selecionado}` |"
             f" **Ativo:** {tipo_ativo} ({perfil_ativo['subtipo']})\n\n"
             f"**Mancal:** `{lado_coleta} ({rol_tag})` — `{rol_usado}` |"
-            f" **Rotação:** {perfil_ativo['rpm_min']} a"
-            f" {perfil_ativo['rpm_max']} RPM | **Emissão:** {emissao_str}\n\n"
+            f" **Rotação:** {rpm_usada_str} | **Emissão:** {emissao_str}\n\n"
             f"**Diagnóstico:** {status}"
         )
 
 if st.session_state["pdf_bytes"] is not None:
     if st.session_state["salvou_ok"]:
-        msg_sucesso = "✅ Relatório emitido, registrado na planilha e salvo no Google Drive!"
+        msg_sucesso = (
+            "✅ Relatório emitido, registrado na planilha e salvo no Google"
+            " Drive!"
+        )
         if st.session_state["link_drive"]:
-            msg_sucesso += f" [Abrir PDF no Drive]({st.session_state['link_drive']})"
+            msg_sucesso += (
+                f" [Abrir PDF no Drive]({st.session_state['link_drive']})"
+            )
         st.success(msg_sucesso)
     else:
         st.warning(
